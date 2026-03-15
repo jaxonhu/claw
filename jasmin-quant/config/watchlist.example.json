@@ -1,0 +1,30 @@
+{
+  "watches": [
+    {
+      "code": "HK.00100",
+      "rules": [
+        {"type": "price_below", "value": 1000, "name": "跌破1000"},
+        {"type": "break_opening_range_low", "name": "跌破首30分钟低点"},
+        {"type": "vwap_breakdown", "name": "VWAP失守"},
+        {"type": "close_near_day_low", "threshold": 0.2, "name": "收盘靠近日低"},
+        {
+          "type": "intraday_w_bottom_breakout",
+          "name": "5m W底突破",
+          "low_tolerance_pct": 0.004,
+          "min_bounce_pct": 0.003,
+          "min_separation_bars": 2,
+          "max_span_bars": 24
+        },
+        {
+          "type": "intraday_w_bottom_volume_breakout",
+          "name": "5m W底放量突破",
+          "low_tolerance_pct": 0.004,
+          "min_bounce_pct": 0.003,
+          "volume_avg_bars": 5,
+          "min_separation_bars": 2,
+          "max_span_bars": 24
+        }
+      ]
+    }
+  ]
+}

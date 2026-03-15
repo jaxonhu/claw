@@ -1,0 +1,187 @@
+from __future__ import annotations
+
+from datetime import date, timedelta
+import time
+
+import akshare as ak
+import pandas as pd
+
+from .code_utils import split_cn_code, to_akshare_adjust, to_akshare_symbol
+
+
+class AkshareClientError(RuntimeError):
+    """Raised when Akshare returns unusable A-share data."""
+
+
+class AkshareClient:
+    """A-share daily data provider backed by Akshare.
+
+    Current scope is intentionally small: quote-equivalent + K_DAY history/recent.
+    The method signatures mirror the existing provider interface so minute/history
+    support can be extended later without touching the storage or API layers.
+    """
+
+    def __init__(self) -> None:
+        self._name_cache: dict[str, str] = {}
+
+    def get_stock_quote(self, code: str) -> pd.DataFrame:
+        end = date.today()
+        start = end - timedelta(days=10)
+        daily = self.request_history_kline(code=code, start=start.isoformat(), end=end.isoformat(), ktype="K_DAY")
+        if daily.empty:
+            raise AkshareClientError(f"No daily data returned from Akshare for {code}")
+
+        latest = daily.sort_values("time_key").tail(1).copy()
+        latest["data_date"] = pd.to_datetime(latest["time_key"]).dt.strftime("%Y-%m-%d")
+        latest["data_time"] = "15:00:00"
+        latest["last_price"] = latest["close"]
+        latest["price_spread"] = latest["change"]
+        return latest[
+            [
+                "code",
+                "name",
+                "data_date",
+                "data_time",
+                "last_price",
+                "open",
+                "high",
+                "low",
+                "pre_close",
+                "price_spread",
+                "pct_chg",
+                "volume",
+                "turnover",
+                "source_api",
+            ]
+        ].reset_index(drop=True)
+
+    def get_cur_kline(self, code: str, num: int = 30, ktype: str = "K_DAY", autype: str = "QFQ") -> pd.DataFrame:
+        self._validate_params(ktype=ktype, autype=autype)
+        end = date.today()
+        lookback_days = max(num * 3, 30)
+        start = end - timedelta(days=lookback_days)
+        daily = self.request_history_kline(code=code, start=start.isoformat(), end=end.isoformat(), ktype=ktype, autype=autype)
+        daily = daily.sort_values("time_key")
+        return daily.tail(num).reset_index(drop=True)
+
+    def request_history_kline(
+        self,
+        code: str,
+        start: str,
+        end: str,
+        ktype: str = "K_DAY",
+        autype: str = "QFQ",
+        max_count: int = 1000,
+        extended_time: bool = False,
+    ) -> pd.DataFrame:
+        del max_count, extended_time
+        self._validate_params(ktype=ktype, autype=autype)
+
+        symbol = to_akshare_symbol(code)
+        adjust = to_akshare_adjust(autype)
+        start_date = self._to_yyyymmdd(start)
+        end_date = self._to_yyyymmdd(end)
+
+        raw = self._request_daily_with_retry(symbol=symbol, start_date=start_date, end_date=end_date, adjust=adjust, code=code)
+        if raw is None or raw.empty:
+            return pd.DataFrame(columns=self._kline_columns())
+        return self._normalize_daily(code=code, df=raw)
+
+    def _request_daily_with_retry(self, symbol: str, start_date: str, end_date: str, adjust: str, code: str) -> pd.DataFrame:
+        last_error: Exception | None = None
+        for attempt in range(3):
+            try:
+                return ak.stock_zh_a_hist(
+                    symbol=symbol,
+                    period="daily",
+                    start_date=start_date,
+                    end_date=end_date,
+                    adjust=adjust,
+                )
+            except Exception as exc:  # pragma: no cover - network dependent
+                last_error = exc
+                if attempt < 2:
+                    time.sleep(1.0 * (attempt + 1))
+        raise AkshareClientError(f"Akshare request failed for {code}: {last_error}") from last_error
+
+    def _validate_params(self, ktype: str, autype: str) -> None:
+        if ktype != "K_DAY":
+            raise AkshareClientError("Akshare provider currently supports K_DAY only in jasmin-quant.")
+        if autype not in {"QFQ", "HFQ", "NONE"}:
+            raise AkshareClientError("Akshare provider currently supports autype QFQ / HFQ / NONE only.")
+
+    def _normalize_daily(self, code: str, df: pd.DataFrame) -> pd.DataFrame:
+        normalized = df.copy()
+        symbol, _market = split_cn_code(code)
+        rename_map = {
+            "日期": "trade_date",
+            "开盘": "open",
+            "收盘": "close",
+            "最高": "high",
+            "最低": "low",
+            "成交量": "volume",
+            "成交额": "turnover",
+            "振幅": "amplitude",
+            "涨跌幅": "pct_chg",
+            "涨跌额": "change",
+            "换手率": "turnover_rate",
+        }
+        normalized = normalized.rename(columns=rename_map)
+        normalized["code"] = code
+        normalized["name"] = self._resolve_name(symbol)
+        normalized["time_key"] = pd.to_datetime(normalized["trade_date"]).dt.strftime("%Y-%m-%d 15:00:00")
+        normalized["open"] = pd.to_numeric(normalized["open"], errors="coerce")
+        normalized["close"] = pd.to_numeric(normalized["close"], errors="coerce")
+        normalized["high"] = pd.to_numeric(normalized["high"], errors="coerce")
+        normalized["low"] = pd.to_numeric(normalized["low"], errors="coerce")
+        normalized["change"] = pd.to_numeric(normalized.get("change"), errors="coerce")
+        normalized["pct_chg"] = pd.to_numeric(normalized.get("pct_chg"), errors="coerce")
+        normalized["volume"] = pd.to_numeric(normalized.get("volume"), errors="coerce")
+        normalized["turnover"] = pd.to_numeric(normalized.get("turnover"), errors="coerce")
+        normalized["pre_close"] = normalized["close"] - normalized["change"].fillna(0)
+        normalized["source_api"] = "akshare.stock_zh_a_hist"
+        normalized = normalized.sort_values(["code", "time_key"]).reset_index(drop=True)
+        for column in self._kline_columns():
+            if column not in normalized.columns:
+                normalized[column] = None
+        return normalized[self._kline_columns()]
+
+    def _resolve_name(self, symbol: str) -> str:
+        if symbol in self._name_cache:
+            return self._name_cache[symbol]
+        try:
+            info = ak.stock_individual_info_em(symbol=symbol)
+        except Exception:
+            self._name_cache[symbol] = ""
+            return ""
+        if info is None or info.empty:
+            self._name_cache[symbol] = ""
+            return ""
+        key_col, value_col = info.columns[:2]
+        matched = info.loc[info[key_col].astype(str).isin(["股票简称", "名称"]), value_col]
+        if matched.empty:
+            self._name_cache[symbol] = ""
+            return ""
+        name = str(matched.iloc[0])
+        self._name_cache[symbol] = name
+        return name
+
+    def _to_yyyymmdd(self, value: str) -> str:
+        return pd.to_datetime(value).strftime("%Y%m%d")
+
+    def _kline_columns(self) -> list[str]:
+        return [
+            "code",
+            "name",
+            "time_key",
+            "open",
+            "close",
+            "high",
+            "low",
+            "pre_close",
+            "change",
+            "pct_chg",
+            "volume",
+            "turnover",
+            "source_api",
+        ]

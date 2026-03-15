@@ -1,0 +1,10 @@
+{
+  "watches": [
+    {
+      "code": "US.MU",
+      "rules": [
+        {"type": "price_above", "value": 420, "name": "MU突破420"}
+      ]
+    }
+  ]
+}

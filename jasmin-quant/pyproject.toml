@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jasmin-quant"
+version = "0.4.0"
+description = "Local-first market data collector with Moomoo and Tushare support"
+requires-python = ">=3.9"
+dependencies = [
+  "moomoo-api>=9.4.5408",
+  "pandas>=1.5",
+  "tushare>=1.4.24",
+]
+
+[project.scripts]
+jasmin-quant = "jasmin_quant.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]

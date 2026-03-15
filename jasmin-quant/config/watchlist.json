@@ -1,0 +1,10 @@
+{
+  "watches": [
+    {
+      "code": "HK.00388",
+      "rules": [
+        {"type": "price_above", "value": 365, "name": "港交所突破365"}
+      ]
+    }
+  ]
+}
